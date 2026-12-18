@@ -1,0 +1,40 @@
+TKB GV ĐẬM – V6: LỊCH NĂM HỌC ĐỦ 35 TUẦN, BỎ QUA KỲ NGHỈ
+Ngày: 30/10/2026
+
+1. PHẠM VI
+- Tiếp tục từ bản TKB GV Đậm V5 đã được người dùng xác nhận đạt.
+- Chỉ thay app.js và index.html; styles.css được giữ nguyên.
+- Không sửa tệp Excel TKB tháng 11 và Word Phụ lục 2 kèm theo.
+- Không chạy SQL mới, không xóa/bổ sung bảng Supabase.
+
+2. CẬP NHẬT VS CODE AN TOÀN
+A. Sao lưu nguyên thư mục dự án V5 đang hoạt động (bao gồm cả dữ liệu và cấu hình có sẵn).
+B. Giải nén gói ZIP vào thư mục riêng; so sánh trước khi ghi đè.
+C. Ghi đè app.js, index.html. Có thể giữ styles.css cũ vì chưa thay đổi.
+D. Chạy Live Server của VS Code, tải lại trang bằng Ctrl + Shift + R.
+E. Kiểm tra nhãn V6 và đăng nhập đúng tài khoản Supabase.
+F. KHÔNG cập nhật GitHub Pages cho đến khi thử đạt trên localhost.
+
+3. TẠO LỊCH VỚI KỲ NGHỈ TẾT
+A. Mở 'LỊCH NĂM HỌC'.
+B. Chọn Ngày bắt đầu Tuần 1: 07/09/2026.
+C. Nhập Kỳ nghỉ: 01/02/2027 đến hết 14/02/2027.
+D. Bấm 'TẠO LẠI 35 TUẦN'.
+E. Kiểm tra Tuần 21: 25/01 - 29/01; Tuần 22: 15/02 - 19/02; Tuần 35: 17/05 - 21/05.
+F. Bấm 'LƯU LỊCH NĂM HỌC' rồi chờ thông báo ĐÃ LƯU VÀ XÁC MINH 35 TUẦN.
+G. Tải lại (Ctrl + Shift + R), đăng nhập lại nếu cần, kiểm tra Tuần 22 còn 15/02/2027.
+H. Mở Xem trước / Xuất Excel Phụ lục 1.4 Tuần 22, kiểm tra ngày 15 - 19/02/2027.
+
+4. QUY TẮC
+- Kỳ nghỉ bao gồm cả ngày đầu/cuối. Nghỉ giao một ngày học sẽ bỏ qua cả tuần từ thứ Hai đến thứ Sáu.
+- Các tuần nghỉ không chiếm số thứ tự chuyên môn; đủ 35 tuần thực học.
+- Cho phép thêm nhiều kỳ nghỉ trong năm học.
+- Việc bấm 'TẠO LẠI' mới tính trên bản nháp; chỉ bấm 'LƯU' mới đưa lên Supabase.
+- Khi bấm lưu, hệ thống kiểm tra trùng ngày/nghỉ và xác minh dữ liệu đã lưu trên Supabase.
+- Dữ liệu kỳ nghỉ lưu trong cột 'note' hiện có của hàng Tuần 1, với tiền tố TKB_CALENDAR_BREAKS_V1:
+- Ngày hiệu lực của từng phiên bản TKB được đối chiếu lại theo mốc tuần, không thay đổi nội dung bài hay mốc tuần hiệu lực.
+
+5. GIỚI HẠN XÁC MINH
+- Đã kiểm thử với dữ liệu Supabase mô phỏng trong Chromium, gồm ghi/đọc lại sau khi mở trang mới.
+- CHƯA được kiểm thử với tài khoản Supabase thật, Google Sheets API, PDF thật hoặc thiết bị thực tế.
+- Nếu thông báo 'lịch đã lưu nhưng chưa đồng bộ ngày hiệu lực TKB', hãy kiểm tra kết nối và lưu lại lịch khi ổn định; KHÔNG xóa Kho TKB.

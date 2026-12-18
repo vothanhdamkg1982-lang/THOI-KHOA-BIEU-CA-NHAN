@@ -1,0 +1,47 @@
+BÁO CÁO KIỂM THỬ – THỜI KHÓA BIỂU GV ĐẬM – V6
+Ngày thực hiện: 30/10/2026
+Nguồn: TKB_GV_DAM_V5_DOC_DAY_DU_1037_DONG_SAU_TAI_LAI_20261029.zip
+
+TỆP MÃ NGUỒN THAY ĐỔI
+- app.js: bộ tính lịch, xác thực/hiển thị, lưu–khôi phục Supabase, đồng bộ ngày hiệu lực TKB, ngày dùng chung cho xuất bản.
+- index.html: thay phiên bản tải JS/CSS (cache-busting), nhãn bản V6.
+- styles.css: KHÔNG THAY ĐỔI.
+- DU_LIEU_DOI_CHIEU/TKB THÁNG 11.2026 (2.11).xlsx: GIỮ NGUYÊN BYTE.
+- DU_LIEU_DOI_CHIEU/PHU_LUC_2_NGUON_KHOI_2_3_4_5.docx: GIỮ NGUYÊN BYTE.
+
+HÀM THAY ĐỔI / THÊM
+- generateSchoolWeeks: tạo 35 tuần học từ thứ Hai đến thứ Sáu; bỏ qua tuần giao kỳ nghỉ trước khi đánh số.
+- normalizeBreaks, weekHitsBreak: kiểm tra ngày đầu/cuối kỳ nghỉ, nhiều kỳ nghỉ, giao nhau.
+- isoDayNumber, isoFromDayNumber, parseLocalDate: số ngày UTC thống nhất, tránh lệch múi giờ/DST.
+- validateSchoolWeeks: xác nhận 35 tuần, thứ tự, thứ Hai–Sáu, không trùng ngày nghỉ.
+- openCalendarManager: bản nháp không ghi đè lịch đã lưu; TẠO LẠI và LƯU được tách rõ; từ chối lưu sai.
+- saveSchoolCalendarToSupabase: ghi và đọc lại để xác nhận đúng 35 tuần; giữ chi tiết kỳ nghỉ trong cột note sẵn có.
+- restoreSchoolCalendarFromSupabase: phục hồi chính xác 35 tuần + các kỳ nghỉ, không xóa lịch cục bộ nếu server thiếu.
+- syncTimetableEffectiveDatesWithSchoolCalendar: chỉ điều chỉnh cột effective_date theo mốc tuần đã lưu.
+- getStoredSchoolWeek, schoolWeekDates, selectedWeekDates, multiGsWeekDates569D4, gsWeekRows: một nguồn lịch ngày cho Phụ lục 1.4, lịch báo giảng, Excel và Google Sheets.
+
+DỮ LIỆU MẪU BẮT BUỘC
+- Bắt đầu Tuần 1: 07/09/2026.
+- Nghỉ 01/02/2027–14/02/2027 (14 ngày, kể cả hai đầu).
+- Tuần 20: 18/01–22/01/2027: ĐẠT.
+- Tuần 21: 25/01–29/01/2027: ĐẠT.
+- Tuần 22: 15/02–19/02/2027: ĐẠT.
+- Tuần 23: 22/02–26/02/2027: ĐẠT.
+- Tuần 24: 01/03–05/03/2027: ĐẠT.
+- Tuần 35: 17/05–21/05/2027: ĐẠT.
+- Không tuần nào rơi trong nghỉ Tết: ĐẠT.
+- Đúng 35 tuần chuyên môn, không trùng: ĐẠT.
+
+CÁC PHÉP THỬ KHÁC
+- Node.js: 10/10 nhóm kiểm thử đạt; chạy ở UTC, Asia/Ho_Chi_Minh, America/Los_Angeles, Pacific/Auckland: ĐẠT.
+- Chromium (không truy cập mạng, Supabase mô phỏng): tạo tuần từ giao diện, thêm nghỉ, TẠO LẠI 35 TUẦN, lưu + xác minh, mở trang mới + khôi phục ngày và kỳ nghỉ: ĐẠT.
+- Chromium: dữ liệu ngày của HTML Phụ lục 1.4, ngày đầu tuần 22, dữ liệu đầu vào được ghi vào Excel mô phỏng: ĐẠT.
+- Chromium: cập nhật effective_date của phiên bản TKB mô phỏng khi Tuần 22 dịch sang 15/02/2027: ĐẠT.
+- Chromium: sửa thủ công Tuần 22 sang ngày đang nghỉ bị từ chối, lịch đã lưu không thay đổi: ĐẠT.
+- Chromium: hai kỳ nghỉ độc lập, dời đúng tuần 35 thêm 1 tuần: ĐẠT.
+- node --check app.js: ĐẠT.
+
+GIỚI HẠN
+- Chưa kiểm thử trên cơ sở dữ liệu Supabase thật và Google Sheets API thật.
+- Thư viện Excel được mô phỏng ở bước kiểm tra nội dung ngày tháng, chưa xác nhận tệp Excel/PDF thực tế bằng ứng dụng của người dùng.
+- Không thể bảo đảm mọi phân hệ không lỗi; phạm vi lịch năm học và luồng dữ liệu liên quan đã được kiểm thử như trên.
