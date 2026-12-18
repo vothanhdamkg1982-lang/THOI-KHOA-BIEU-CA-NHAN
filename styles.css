@@ -163,3 +163,9 @@ button:hover,select:hover{border-color:#9BC9AE}.toolbar button:hover{background:
 .tkb-diag-success {color:#126646;font-weight:650}
 
 .tkb-build-indicator{position:relative;margin:8px auto 0;max-width:1140px;padding:6px 10px;color:#33506a;font-size:12px;text-align:right;background:#f2f7fc;border:1px solid #d8e4ef;border-radius:7px;}
+
+/* Giáo dục AI: nhận diện rõ môn học độc lập trên lịch cá nhân */
+.ai-subject{font-weight:800!important;color:#173f75}
+
+/* Giáo dục AI: nhận diện rõ môn học độc lập trên lịch cá nhân */
+.ai-subject{font-weight:800!important;color:#173f75}

@@ -847,6 +847,9 @@ function curriculumSubjectKey(value) {
   const aliases = {
     th: "tinhoc",
     tinhoc: "tinhoc",
+    gdai: "giaoducai",
+    giaoducai: "giaoducai",
+    ai: "giaoducai",
     cn: "congnghe",
     cnghe: "congnghe",
     congnghe: "congnghe",
@@ -909,21 +912,25 @@ async function sharedCurriculumPreviewData() {
   const week = Number($("weekSelect")?.value || 1);
   const source = filterSchedule();
   if (!source.length) return [];
-  if (!supabaseClient) throw new Error("Supabase chưa sẵn sàng.");
   const grades = [
     ...new Set(source.map((x) => gradeFromClass(x.lop)).filter(Boolean)),
   ];
-  let q = supabaseClient
-    .from("tkb_curriculum")
-    .select("week,ppct,subject_code,grade,lesson_name,stem")
-    .eq("week", week)
-    .order("grade", { ascending: true })
-    .order("subject_code", { ascending: true })
-    .order("ppct", { ascending: true });
-  if (grades.length) q = q.in("grade", grades);
-  const { data, error } = await q;
-  if (error) throw error;
-  const rows = data || [];
+  let rows = [];
+  if (supabaseClient) {
+    let q = supabaseClient
+      .from("tkb_curriculum")
+      .select("week,ppct,subject_code,grade,lesson_name,stem")
+      .eq("week", week)
+      .order("grade", { ascending: true })
+      .order("subject_code", { ascending: true })
+      .order("ppct", { ascending: true });
+    if (grades.length) q = q.in("grade", grades);
+    const { data, error } = await q;
+    if (error) throw error;
+    rows = data || [];
+  } else if (!lessonPlanMap.size) {
+    throw new Error("Supabase chưa sẵn sàng và chưa tải Phụ lục 2.");
+  }
   const edits = loadOutputEdits();
   return source
     .map((x) => {
@@ -941,6 +948,10 @@ async function sharedCurriculumPreviewData() {
             r.subject_code,
           ),
       );
+      const localPlan =
+        lessonPlanMap.get(
+          planKey(appendixSubjectForTimetableLesson(y), grade, week),
+        ) || null;
       const curriculumPlan = hit
         ? {
             subject: curriculumBaseSubject(hit.subject_code),
@@ -953,7 +964,9 @@ async function sharedCurriculumPreviewData() {
             note: "",
             source: "Kho PPCT chung",
           }
-        : null;
+        : localPlan
+          ? { ...localPlan, source: localPlan.source || "Phụ lục 2" }
+          : null;
       // Điều chỉnh thủ công trong Xem trước vẫn có quyền ưu tiên cao nhất.
       if (e?.title !== undefined) {
         y.plan = {
@@ -1488,49 +1501,98 @@ const TKB_STORE_KEY = "tkb_personal_schedule_repository_v1";
 
 const SCHOOL_CALENDAR_KEY = "tkb_school_calendar_v1";
 let schoolCalendar = { startDate: "2026-09-07", breaks: [], weeks: [] };
+// LỊCH NĂM HỌC V6: tính toán theo ngày UTC dạng YYYY-MM-DD để tránh lệch múi giờ/DST.
+// Chỉ ngày Thứ Hai - Thứ Sáu được coi là ngày học. Kỳ nghỉ cắt bất kỳ
+// ngày học nào sẽ loại toàn bộ tuần lịch tương ứng trước khi đánh số tuần chuyên môn.
+const SCHOOL_WEEK_COUNT = 35;
+const SCHOOL_CALENDAR_NOTE_PREFIX = "TKB_CALENDAR_BREAKS_V1:";
+const SCHOOL_DAY_MS = 24 * 60 * 60 * 1000;
 function isoDate(d) {
   const z = (n) => String(n).padStart(2, "0");
   return `${d.getFullYear()}-${z(d.getMonth() + 1)}-${z(d.getDate())}`;
 }
-function parseLocalDate(v) {
-  const [y, m, d] = String(v || "")
-    .split("-")
-    .map(Number);
-  return new Date(y, m - 1, d);
+function isoDayNumber(value) {
+  const v = String(value || "");
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(v);
+  if (!m) throw new Error(`Ngày không hợp lệ: ${v || "(trống)"}. Dùng YYYY-MM-DD.`);
+  const y = Number(m[1]), mo = Number(m[2]), day = Number(m[3]);
+  const ms = Date.UTC(y, mo - 1, day);
+  const date = new Date(ms);
+  if (date.getUTCFullYear() !== y || date.getUTCMonth() !== mo - 1 || date.getUTCDate() !== day)
+    throw new Error(`Ngày không tồn tại: ${v}.`);
+  return ms / SCHOOL_DAY_MS;
 }
-function fmtDateVN(v) {
-  const d = typeof v === "string" ? parseLocalDate(v) : v;
+function isoFromDayNumber(day) { return new Date(day * SCHOOL_DAY_MS).toISOString().slice(0, 10); }
+function parseLocalDate(value) {
+  const day = isoDayNumber(value);
+  const utc = new Date(day * SCHOOL_DAY_MS);
+  // Giờ trưa địa phương an toàn hơn 00:00 với các múi giờ chuyển DST.
+  return new Date(utc.getUTCFullYear(), utc.getUTCMonth(), utc.getUTCDate(), 12);
+}
+function fmtDateVN(value) {
+  const d = typeof value === "string" ? parseLocalDate(value) : value;
   return `${String(d.getDate()).padStart(2, "0")}/${String(d.getMonth() + 1).padStart(2, "0")}/${d.getFullYear()}`;
 }
 function normalizeBreaks(arr) {
-  return (arr || [])
-    .filter((x) => x && x.start && x.end && x.start <= x.end)
-    .sort((a, b) => a.start.localeCompare(b.start));
+  if (!Array.isArray(arr)) throw new Error("Danh sách kỳ nghỉ không hợp lệ.");
+  return arr.map((entry, i) => {
+    if (!entry?.start || !entry?.end)
+      throw new Error(`Kỳ nghỉ thứ ${i + 1} phải có đủ ngày bắt đầu và kết thúc.`);
+    const start = String(entry.start), end = String(entry.end);
+    if (isoDayNumber(start) > isoDayNumber(end))
+      throw new Error(`Kỳ nghỉ thứ ${i + 1}: ngày kết thúc phải sau hoặc bằng ngày bắt đầu.`);
+    return {start, end, label: String(entry.label || "Nghỉ").trim() || "Nghỉ"};
+  }).sort((a, b) => a.start.localeCompare(b.start));
 }
-function weekHitsBreak(start, breaks) {
-  const end = new Date(start);
-  end.setDate(end.getDate() + 4);
-  return breaks.some((b) => {
-    const bs = parseLocalDate(b.start),
-      be = parseLocalDate(b.end);
-    return start <= be && end >= bs;
-  });
+function weekHitsBreak(startDay, breaks) {
+  // inclusive: [Thứ Hai, Thứ Sáu] giao [ngày bắt đầu, ngày kết thúc nghỉ].
+  return breaks.some(b => startDay <= isoDayNumber(b.end) && startDay + 4 >= isoDayNumber(b.start));
 }
 function generateSchoolWeeks(startDate, breaks) {
-  let out = [],
-    d = parseLocalDate(startDate),
-    safe = 0;
-  breaks = normalizeBreaks(breaks);
-  while (out.length < 35 && safe++ < 500) {
-    while (weekHitsBreak(d, breaks)) {
-      d.setDate(d.getDate() + 7);
-    }
-    const e = new Date(d);
-    e.setDate(e.getDate() + 4);
-    out.push({ week: out.length + 1, start: isoDate(d), end: isoDate(e) });
-    d.setDate(d.getDate() + 7);
+  let d = isoDayNumber(startDate);
+  if (new Date(d * SCHOOL_DAY_MS).getUTCDay() !== 1)
+    throw new Error("Ngày bắt đầu Tuần 1 phải là Thứ Hai.");
+  const validBreaks = normalizeBreaks(breaks);
+  const out = [];
+  let attempts = 0;
+  while (out.length < SCHOOL_WEEK_COUNT) {
+    if (++attempts > 2000) throw new Error("Không thể tạo đủ 35 tuần do khoảng nghỉ quá dài.");
+    if (!weekHitsBreak(d, validBreaks))
+      out.push({week: out.length + 1, start: isoFromDayNumber(d), end: isoFromDayNumber(d + 4)});
+    d += 7;
   }
+  validateSchoolWeeks(out, validBreaks);
   return out;
+}
+function validateSchoolWeeks(weeks, breaks = []) {
+  const validBreaks = normalizeBreaks(breaks);
+  if (!Array.isArray(weeks) || weeks.length !== SCHOOL_WEEK_COUNT)
+    throw new Error("Lịch năm học phải có đúng 35 tuần chuyên môn.");
+  let lastEnd = -Infinity;
+  for (let i = 0; i < weeks.length; i++) {
+    const w = weeks[i], start = isoDayNumber(w.start), end = isoDayNumber(w.end);
+    if (Number(w.week) !== i + 1) throw new Error(`Sai thứ tự tuần tại Tuần ${i+1}.`);
+    if (new Date(start * SCHOOL_DAY_MS).getUTCDay() !== 1 || end !== start + 4)
+      throw new Error(`Tuần ${i+1} phải từ Thứ Hai đến Thứ Sáu (5 ngày).`);
+    if (start <= lastEnd) throw new Error(`Tuần ${i+1} bị trùng hoặc ngược ngày với tuần trước.`);
+    if (weekHitsBreak(start, validBreaks)) throw new Error(`Tuần ${i+1} trùng thời gian nghỉ.`);
+    lastEnd = end;
+  }
+  return true;
+}
+function getStoredSchoolWeek(week) {
+  const n = Number(week);
+  if (!Number.isInteger(n) || n < 1 || n > SCHOOL_WEEK_COUNT)
+    throw new Error("Tuần chuyên môn phải từ 1 đến 35.");
+  const r = schoolCalendar.weeks?.find(x => Number(x.week) === n);
+  if (!r) throw new Error(`Chưa có ngày của Tuần ${n} trong Lịch năm học. Hãy tạo và lưu lịch trước khi xuất.`);
+  return r;
+}
+function schoolWeekDates(week) {
+  const r = getStoredSchoolWeek(week), start = parseLocalDate(r.start), end = parseLocalDate(r.end);
+  const startDay = isoDayNumber(r.start);
+  const days = Array.from({length: 5}, (_, i) => fmtDateVN(isoFromDayNumber(startDay + i)));
+  return {week: Number(week), start, end, days, fmt: (d) => fmtDateVN(d)};
 }
 function schoolCalendarCacheKey() {
   return currentAuthUser?.id
@@ -1552,9 +1614,10 @@ function loadSchoolCalendar() {
   }
   try {
     const x = JSON.parse(localStorage.getItem(key) || "null");
-    if (x && Array.isArray(x.weeks) && x.weeks.length === 35)
+    if (x && Array.isArray(x.weeks) && x.weeks.length === 35) {
+      validateSchoolWeeks(x.weeks, x.breaks || []);
       schoolCalendar = x;
-    else resetSchoolCalendar();
+    } else resetSchoolCalendar();
   } catch (e) {
     resetSchoolCalendar();
   }
@@ -1582,97 +1645,121 @@ function inferBreaksFromSchoolWeeks(weeks) {
   }
   return out;
 }
-async function saveSchoolCalendarToSupabase() {
+async function saveSchoolCalendarToSupabase(calendar = schoolCalendar) {
   if (!supabaseClient || !currentAuthUser)
-    throw new Error(
-      "Hãy đăng nhập giáo viên trước khi lưu Lịch năm học lên Supabase.",
-    );
-  if (
-    !Array.isArray(schoolCalendar.weeks) ||
-    schoolCalendar.weeks.length !== 35
-  )
-    throw new Error("Lịch năm học phải có đủ 35 tuần trước khi lưu.");
+    throw new Error("Hãy đăng nhập giáo viên trước khi lưu Lịch năm học lên Supabase.");
+  validateSchoolWeeks(calendar.weeks, calendar.breaks);
   const schoolYearId = await ensureSupabaseSchoolYear();
-  const rows = schoolCalendar.weeks.map((w) => ({
+  // Giữ nguyên cấu trúc tkb_academic_weeks, lưu thông tin kỳ nghỉ tại note của Tuần 1.
+  // Khách hàng cũ chỉ đọc start_date/end_date nên vẫn tương thích.
+  const note = SCHOOL_CALENDAR_NOTE_PREFIX + JSON.stringify({breaks: normalizeBreaks(calendar.breaks)});
+  const rows = calendar.weeks.map((w) => ({
     school_year_id: schoolYearId,
     user_id: currentAuthUser.id,
     week_number: Number(w.week),
     start_date: w.start,
     end_date: w.end,
     status: "study",
-    note: null,
+    note: Number(w.week) === 1 ? note : null,
   }));
-  const { error } = await supabaseClient
-    .from("tkb_academic_weeks")
-    .upsert(rows, { onConflict: "school_year_id,week_number" });
+  const {error} = await supabaseClient.from("tkb_academic_weeks")
+    .upsert(rows, {onConflict: "school_year_id,week_number"});
   if (error) throw error;
+  // Không báo 'đã lưu' nếu đọc ngược lại không khớp.
+  const {data: verified, error: readError} = await supabaseClient
+    .from("tkb_academic_weeks").select("week_number,start_date,end_date")
+    .eq("user_id", currentAuthUser.id).eq("school_year_id", schoolYearId)
+    .order("week_number", {ascending: true});
+  if (readError) throw readError;
+  if (!Array.isArray(verified) || verified.length !== SCHOOL_WEEK_COUNT ||
+      verified.some((w, i) => Number(w.week_number) !== i+1 ||
+        w.start_date !== rows[i].start_date || w.end_date !== rows[i].end_date))
+    throw new Error("Supabase chưa xác nhận đủ 35 tuần đúng ngày; chưa coi là lưu thành công.");
   return rows.length;
 }
+// Đồng bộ duy nhất cột ngày hiệu lực cho các phiên bản TKB đã lưu.
+// Không sửa bài học, môn, lớp, PPCT, mốc hiệu lực tuần hoặc các bảng tiết học.
+async function syncTimetableEffectiveDatesWithSchoolCalendar(calendar) {
+  if (!supabaseClient || !currentAuthUser) throw new Error("Chưa đăng nhập Supabase.");
+  const yearId = await ensureSupabaseSchoolYear();
+  const versions = await fetchAllTimetableVersions(currentAuthUser.id, yearId);
+  let changed = 0;
+  for (const v of versions) {
+    const week = Number(v.effective_week);
+    if (!Number.isInteger(week) || week < 1 || week > SCHOOL_WEEK_COUNT) continue;
+    const desired = calendar.weeks[week - 1].start;
+    if (v.effective_date === desired) continue;
+    const {error} = await supabaseClient.from("tkb_timetable_versions")
+      .update({effective_date: desired}).eq("id", v.id).eq("user_id", currentAuthUser.id);
+    if (error) throw new Error(`Không cập nhật được ngày hiệu lực TKB ${v.source_filename || v.id}: ${error.message || error}`);
+    changed++;
+  }
+  const reread = await fetchAllTimetableVersions(currentAuthUser.id, yearId);
+  const incorrect = reread.filter(v => {
+    const week = Number(v.effective_week);
+    return Number.isInteger(week) && week >= 1 && week <= SCHOOL_WEEK_COUNT &&
+      v.effective_date !== calendar.weeks[week - 1].start;
+  });
+  if (incorrect.length) throw new Error(`${incorrect.length} phiên bản TKB chưa được xác nhận ngày hiệu lực mới.`);
+  // Cập nhật hiển thị ở bộ nhớ phiên làm việc sau khi server đã xác nhận.
+  const remoteById = new Map(reread.map(v => [String(v.id), v.effective_date]));
+  scheduleVersions.forEach(v => {
+    const day = remoteById.get(String(v.supabaseId));
+    if (day) v.effectiveDate = day;
+  });
+  saveScheduleRepository();
+  return changed;
+}
+function getCalendarBreaksFromRemote(restored, rawRows) {
+  const raw = rawRows.find(x => Number(x.week_number) === 1)?.note || "";
+  if (typeof raw === "string" && raw.startsWith(SCHOOL_CALENDAR_NOTE_PREFIX)) {
+    try {
+      const breaks = normalizeBreaks(JSON.parse(raw.slice(SCHOOL_CALENDAR_NOTE_PREFIX.length)).breaks);
+      validateSchoolWeeks(restored, breaks);
+      return breaks;
+    } catch (e) {
+      console.warn("[TKB] Metadata kỳ nghỉ không hợp lệ, suy ra từ ngày thực tế", e);
+    }
+  }
+  // Giữ nguyên tên và giới hạn kỳ nghỉ đã lưu trên máy nếu còn khớp lịch server.
+  const key = schoolCalendarCacheKey();
+  try {
+    const cached = JSON.parse(key ? localStorage.getItem(key) || "null" : "null");
+    if (cached && JSON.stringify(cached.weeks) === JSON.stringify(restored)) {
+      validateSchoolWeeks(restored, cached.breaks || []);
+      return normalizeBreaks(cached.breaks || []);
+    }
+  } catch (e) {}
+  return inferBreaksFromSchoolWeeks(restored);
+}
 async function restoreSchoolCalendarFromSupabase() {
-  if (!supabaseClient || !currentAuthUser) return { weeks: 0 };
+  if (!supabaseClient || !currentAuthUser) return {weeks: 0};
   const schoolYearId = await ensureSupabaseSchoolYear();
-  const { data, error } = await supabaseClient
-    .from("tkb_academic_weeks")
+  const {data, error} = await supabaseClient.from("tkb_academic_weeks")
     .select("week_number,start_date,end_date,status,note")
-    .eq("user_id", currentAuthUser.id)
-    .eq("school_year_id", schoolYearId)
-    .order("week_number", { ascending: true });
+    .eq("user_id", currentAuthUser.id).eq("school_year_id", schoolYearId)
+    .order("week_number", {ascending: true});
   if (error) throw error;
   if (!data?.length) {
-    resetSchoolCalendar();
-    saveSchoolCalendar();
-    activateSelectedWeek();
-    return { weeks: 0 };
+    // Không xóa lịch cục bộ khi Supabase chưa có dữ liệu.
+    return {weeks: 0};
   }
-  const restored = data
-    .filter(
-      (x) =>
-        Number(x.week_number) >= 1 &&
-        Number(x.week_number) <= 35 &&
-        x.start_date &&
-        x.end_date,
-    )
-    .map((x) => ({
-      week: Number(x.week_number),
-      start: x.start_date,
-      end: x.end_date,
-    }));
-  if (restored.length !== 35) {
-    console.warn(
-      "[TKB] Lịch Supabase chưa đủ 35 tuần; không dùng dữ liệu cục bộ để ghi đè.",
-      { weeks: restored.length },
-    );
-    resetSchoolCalendar();
-    saveSchoolCalendar();
-    activateSelectedWeek();
-    return { weeks: 0, incomplete: restored.length };
+  const restored = data.map(x => ({week: Number(x.week_number),start:x.start_date,end:x.end_date}));
+  try { validateSchoolWeeks(restored); }
+  catch (e) {
+    console.warn("[TKB] Lịch server không hợp lệ; giữ lịch cục bộ", e);
+    return {weeks: 0, incomplete: restored.length, error: e.message};
   }
-  schoolCalendar = {
-    startDate: restored[0].start,
-    breaks: inferBreaksFromSchoolWeeks(restored),
-    weeks: restored,
-  };
+  const breaks = getCalendarBreaksFromRemote(restored, data);
+  validateSchoolWeeks(restored, breaks);
+  schoolCalendar = {startDate: restored[0].start, breaks, weeks: restored};
   saveSchoolCalendar();
   activateSelectedWeek();
-  console.info("[TKB] Đã khôi phục Lịch năm học từ Supabase", {
-    weeks: restored.length,
-  });
-  return { weeks: restored.length };
+  console.info("[TKB] Đã khôi phục Lịch năm học từ Supabase", {weeks:restored.length});
+  return {weeks:restored.length};
 }
 function selectedWeekDates() {
-  const week = Number($("weekSelect")?.value || 1),
-    r =
-      schoolCalendar.weeks.find((x) => Number(x.week) === week) ||
-      generateSchoolWeeks("2026-09-07", [])[week - 1];
-  const start = parseLocalDate(r.start),
-    end = parseLocalDate(r.end),
-    days = [];
-  for (let i = 0; i < 5; i++) {
-    const d = new Date(start);
-    d.setDate(d.getDate() + i);
-    days.push(fmtDateVN(d));
-  }
-  return { week, start, end, days, fmt: (d) => fmtDateVN(d) };
+  return schoolWeekDates(Number($("weekSelect")?.value || 1));
 }
 function modalShell(title, body) {
   document.getElementById("manageModal")?.remove();
@@ -1871,91 +1958,92 @@ function openRepoManager() {
     }
   };
 }
-function breakRowsHtml() {
-  const b = schoolCalendar.breaks.length
-    ? schoolCalendar.breaks
-    : [{ start: "", end: "", label: "Nghỉ Tết" }];
-  return b
-    .map(
-      (x, i) =>
-        `<div class="break-row"><input data-break-label="${i}" value="${esc(x.label || "Nghỉ")}" placeholder="Tên kỳ nghỉ"><input type="date" data-break-start="${i}" value="${x.start || ""}"><span>đến</span><input type="date" data-break-end="${i}" value="${x.end || ""}"></div>`,
-    )
-    .join("");
+function breakRowsHtml(calendar = schoolCalendar) {
+  const b = calendar.breaks.length
+    ? calendar.breaks
+    : [{start: "", end: "", label: "Nghỉ Tết"}];
+  return b.map((x,i) => `<div class="break-row"><input data-break-label="${i}" value="${esc(x.label || "Nghỉ")}" placeholder="Tên kỳ nghỉ"><input type="date" data-break-start="${i}" value="${x.start || ""}"><span>đến</span><input type="date" data-break-end="${i}" value="${x.end || ""}"></div>`).join("");
 }
-function calendarWeekRows() {
-  return schoolCalendar.weeks
-    .map(
-      (w) =>
-        `<tr><td><b>Tuần ${w.week}</b></td><td><input type="date" data-week-start="${w.week}" value="${w.start}"></td><td><input type="date" data-week-end="${w.week}" value="${w.end}"></td><td>${fmtDateVN(w.start)} – ${fmtDateVN(w.end)}</td></tr>`,
-    )
-    .join("");
+function calendarWeekRows(calendar = schoolCalendar) {
+  return calendar.weeks.map(w => `<tr><td><b>Tuần ${w.week}</b></td><td><input type="date" data-week-start="${w.week}" value="${w.start}"></td><td><input type="date" data-week-end="${w.week}" value="${w.end}"></td><td>${fmtDateVN(w.start)} – ${fmtDateVN(w.end)}</td></tr>`).join("");
 }
-function openCalendarManager() {
-  const m = modalShell(
-    "LỊCH NĂM HỌC – TUẦN 1 ĐẾN 35",
-    `<p class="manage-note">Ngày của Phụ lục 1.4 lấy từ lịch này. Kỳ nghỉ không làm tăng số tuần chuyên môn.</p><div class="calendar-config"><label>Ngày bắt đầu Tuần 1 <input id="schoolStartDate" type="date" value="${schoolCalendar.startDate}"></label><b>Kỳ nghỉ / thời gian không tính tuần học</b><div id="breakRows">${breakRowsHtml()}</div><div><button id="addBreak">+ Thêm kỳ nghỉ</button> <button id="regenCalendar">TẠO LẠI 35 TUẦN</button></div></div><div class="manage-scroll calendar-scroll"><table class="manage-table"><thead><tr><th>Tuần</th><th>Từ ngày</th><th>Đến ngày</th><th>Hiển thị</th></tr></thead><tbody>${calendarWeekRows()}</tbody></table></div><div class="manage-actions"><button id="saveCalendar">LƯU LỊCH NĂM HỌC</button></div>`,
-  );
+function openCalendarManager(draftInput = null) {
+  // Bản nháp riêng: chỉ thay đổi lịch đang dùng sau khi lưu thành công lên server.
+  const draft = draftInput && Array.isArray(draftInput.weeks) && Array.isArray(draftInput.breaks)
+    ? JSON.parse(JSON.stringify(draftInput))
+    : JSON.parse(JSON.stringify(schoolCalendar));
+  const m = modalShell("LỊCH NĂM HỌC – TUẦN 1 ĐẾN 35",
+    `<p class="manage-note">Ngày của Phụ lục 1.4 lấy từ lịch này. Mỗi tuần học từ Thứ Hai đến Thứ Sáu; kỳ nghỉ cắt ngày học sẽ bỏ qua toàn bộ tuần đó. Bấm TẠO LẠI 35 TUẦN, sau đó bấm LƯU để đồng bộ các máy.</p><div class="calendar-config"><label>Ngày bắt đầu Tuần 1 <input id="schoolStartDate" type="date" value="${draft.startDate}"></label><b>Kỳ nghỉ / thời gian không tính tuần học</b><div id="breakRows">${breakRowsHtml(draft)}</div><div><button id="addBreak">+ Thêm kỳ nghỉ</button> <button id="regenCalendar">TẠO LẠI 35 TUẦN</button></div></div><div class="manage-scroll calendar-scroll"><table class="manage-table"><thead><tr><th>Tuần</th><th>Từ ngày</th><th>Đến ngày</th><th>Hiển thị</th></tr></thead><tbody>${calendarWeekRows(draft)}</tbody></table></div><div class="manage-actions"><button id="saveCalendar">LƯU LỊCH NĂM HỌC</button></div>`);
   const collectBreaks = () => {
-    const a = [];
-    m.querySelectorAll("[data-break-start]").forEach((el) => {
-      const i = el.dataset.breakStart,
-        start = el.value,
-        end = m.querySelector(`[data-break-end="${i}"]`)?.value,
-        label = m.querySelector(`[data-break-label="${i}"]`)?.value || "Nghỉ";
-      if (start && end) a.push({ start, end, label });
+    const a=[];
+    m.querySelectorAll("[data-break-start]").forEach(el => {
+      const i=el.dataset.breakStart;
+      const start=el.value, end=m.querySelector(`[data-break-end="${i}"]`)?.value;
+      const label=m.querySelector(`[data-break-label="${i}"]`)?.value || "Nghỉ";
+      if (start || end) a.push({start,end,label});
     });
     return normalizeBreaks(a);
   };
+  const readConfig = () => ({
+    startDate: m.querySelector("#schoolStartDate").value,
+    breaks: collectBreaks(),
+  });
   m.querySelector("#addBreak").onclick = () => {
-    const i = m.querySelectorAll("[data-break-start]").length,
-      d = document.createElement("div");
-    d.className = "break-row";
-    d.innerHTML = `<input data-break-label="${i}" value="Nghỉ" placeholder="Tên kỳ nghỉ"><input type="date" data-break-start="${i}"><span>đến</span><input type="date" data-break-end="${i}">`;
+    const i=m.querySelectorAll("[data-break-start]").length;
+    const d=document.createElement("div");
+    d.className="break-row";
+    d.innerHTML=`<input data-break-label="${i}" value="Nghỉ" placeholder="Tên kỳ nghỉ"><input type="date" data-break-start="${i}"><span>đến</span><input type="date" data-break-end="${i}">`;
     m.querySelector("#breakRows").appendChild(d);
   };
   m.querySelector("#regenCalendar").onclick = () => {
-    schoolCalendar.startDate =
-      m.querySelector("#schoolStartDate").value || "2026-09-07";
-    schoolCalendar.breaks = collectBreaks();
-    schoolCalendar.weeks = generateSchoolWeeks(
-      schoolCalendar.startDate,
-      schoolCalendar.breaks,
-    );
-    m.remove();
-    openCalendarManager();
+    try {
+      const config=readConfig();
+      const weeks=generateSchoolWeeks(config.startDate,config.breaks);
+      m.remove();
+      openCalendarManager({...config,weeks});
+    } catch(e) { alert("Không thể tạo lịch: " + (e.message || e)); }
   };
   m.querySelector("#saveCalendar").onclick = async () => {
-    const btn = m.querySelector("#saveCalendar");
+    const btn=m.querySelector("#saveCalendar");
     try {
-      schoolCalendar.startDate =
-        m.querySelector("#schoolStartDate").value || schoolCalendar.startDate;
-      schoolCalendar.breaks = collectBreaks();
-      m.querySelectorAll("[data-week-start]").forEach((el) => {
-        const w = schoolCalendar.weeks[Number(el.dataset.weekStart) - 1];
-        if (w) w.start = el.value;
-      });
-      m.querySelectorAll("[data-week-end]").forEach((el) => {
-        const w = schoolCalendar.weeks[Number(el.dataset.weekEnd) - 1];
-        if (w) w.end = el.value;
-      });
+      if (!currentAuthUser) throw new Error("Hãy đăng nhập giáo viên trước khi lưu Lịch năm học.");
+      const config=readConfig();
+      const changed = config.startDate !== draft.startDate ||
+        JSON.stringify(config.breaks) !== JSON.stringify(normalizeBreaks(draft.breaks));
+      const weeks = changed ? generateSchoolWeeks(config.startDate,config.breaks)
+        : draft.weeks.map(w => ({...w}));
+      if (!changed) {
+        m.querySelectorAll("[data-week-start]").forEach(el => {
+          const w=weeks[Number(el.dataset.weekStart)-1]; if(w) w.start=el.value;
+        });
+        m.querySelectorAll("[data-week-end]").forEach(el => {
+          const w=weeks[Number(el.dataset.weekEnd)-1]; if(w) w.end=el.value;
+        });
+      }
+      const next={startDate:config.startDate,breaks:config.breaks,weeks};
+      validateSchoolWeeks(next.weeks,next.breaks);
+      // Nếu sửa mốc Tuần 1 thủ công, phải khớp ngày bắt đầu đã khai báo.
+      if (next.weeks[0].start !== next.startDate)
+        throw new Error("Tuần 1 không khớp ngày bắt đầu. Hãy bấm TẠO LẠI 35 TUẦN.");
+      btn.disabled=true;
+      btn.textContent="ĐANG LƯU...";
+      const count=await saveSchoolCalendarToSupabase(next);
+      schoolCalendar=next;
       saveSchoolCalendar();
       activateSelectedWeek();
-      if (!currentAuthUser)
-        throw new Error(
-          "Bạn cần đăng nhập giáo viên để lưu Lịch năm học lên Supabase.",
-        );
-      btn.disabled = true;
-      btn.textContent = "ĐANG LƯU...";
-      const count = await saveSchoolCalendarToSupabase();
+      let syncWarning = "", versionsUpdated = 0;
+      try {
+        versionsUpdated = await syncTimetableEffectiveDatesWithSchoolCalendar(next);
+      } catch (syncError) {
+        console.error("[TKB] Lịch 35 tuần đã lưu nhưng ngày hiệu lực TKB cần đồng bộ lại", syncError);
+        syncWarning = `\nLƯU Ý: Lịch 35 tuần đã lưu thành công, nhưng chưa đồng bộ xong ngày hiệu lực các phiên bản TKB: ${syncError.message || syncError}. Hãy lưu lịch lại khi kết nối ổn định.`;
+      }
       m.remove();
-      alert(
-        `Đã lưu Lịch năm học ${count} tuần lên Supabase và bộ nhớ cục bộ. Excel/PDF/In sẽ dùng đúng ngày của tuần được chọn.`,
-      );
-    } catch (e) {
-      console.error("[TKB] Không lưu được Lịch năm học lên Supabase", e);
-      btn.disabled = false;
-      btn.textContent = "LƯU LỊCH NĂM HỌC";
-      alert("Không lưu được Lịch năm học lên Supabase: " + (e.message || e));
+      alert(`Đã lưu và xác minh ${count} tuần chuyên môn trên Supabase; cập nhật ${versionsUpdated} ngày hiệu lực TKB. Phụ lục 1.4, Excel/PDF/In và lịch báo giảng dùng cùng ngày đã lưu.${syncWarning}`);
+    } catch(e) {
+      console.error("[TKB] Không lưu được lịch",e);
+      btn.disabled=false;btn.textContent="LƯU LỊCH NĂM HỌC";
+      alert("Không lưu được Lịch năm học: " + (e.message || e));
     }
   };
 }
@@ -2124,8 +2212,12 @@ function teacherNamesFromCell(s, knownTeachers = []) {
   // không nhầm với giáo viên/GVCN tên Hiếu hoặc "C Hiếu".
   const rawSubjectKey = normKey(raw).replace(/\s+/g, "");
   const shortHieuIsTHieu = /^(m\.?t)/u.test(rawSubjectKey);
+  const isParenthesizedAI =
+    /^(?:gd|giao\s*duc)\s*\(\s*ai\s*\)/iu.test(clean(raw));
   for (const m of raw.matchAll(/\(([^)]+)\)/gu)) {
     const inside = clean(m[1]);
+    // Trong nhãn "GD (AI)", AI là tên môn, không phải tên giáo viên.
+    if (isParenthesizedAI && normKey(inside) === "ai") continue;
     if (shortHieuIsTHieu && normKey(inside) === "hieu") {
       const canonicalTHieu = (knownTeachers || []).find(
         (x) => normKey(x).replace(/\s+/g, "") === "t.hieu",
@@ -2161,7 +2253,7 @@ function teacherNamesFromCell(s, knownTeachers = []) {
   const rawKey = normKey(raw);
   for (const teacher of knownTeachers || []) {
     const tk = normKey(teacher);
-    if (!tk) continue;
+    if (!tk || (isParenthesizedAI && tk === "ai")) continue;
     const escaped = tk.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     const re = new RegExp(`(?:^|\\s|\\()${escaped}(?:$|\\s|\\))`, "u");
     if (re.test(rawKey)) add(teacher);
@@ -2230,10 +2322,25 @@ function teacherCell(s) {
   return teacherCellFor(s, selectedTeacher);
 }
 function extractSubject(s, assignedTeachers = []) {
-  let out = String(s ?? "")
-    .replace(/\([^)]*\)/gu, "")
-    .replace(/\([^()]*$/u, "")
-    .trim();
+  const raw = clean(s);
+  // Giữ lại "(AI)" trong tên môn GD (AI), chỉ bỏ phần tên giáo viên phía sau.
+  const aiPrefix = raw.match(/^(?:gd|giao\s*duc)\s*\(\s*ai\s*\)/iu);
+  let out;
+  if (aiPrefix) {
+    const prefix = aiPrefix[0]
+      .replace(/\s+/gu, " ")
+      .replace(/\(\s*ai\s*\)/iu, "(AI)");
+    const tail = raw
+      .slice(aiPrefix[0].length)
+      .replace(/\s*\([^)]*\)/gu, "")
+      .trim();
+    out = `${prefix}${tail ? ` ${tail}` : ""}`;
+  } else {
+    out = raw
+      .replace(/\([^)]*\)/gu, "")
+      .replace(/\([^()]*$/u, "")
+      .trim();
+  }
   // Chịu lỗi các ô như "AV Nghĩa" hoặc "TNXH Băng)": nếu cuối ô là tên GV đã nhận diện, bỏ tên đó khỏi môn.
   for (const teacher of assignedTeachers || []) {
     const parts = clean(teacher).split(/\s+/u).filter(Boolean);
@@ -2249,6 +2356,20 @@ function extractSubject(s, assignedTeachers = []) {
   }
   return clean(out);
 }
+function repairLegacyAISubjects(lessons) {
+  for (const x of lessons || []) {
+    const oldSubject = normKey(clean(x?.monHoc)).replace(/[^a-z0-9]+/gu, "");
+    const source = clean(x?.oNguon || x?.sourceCell);
+    if (
+      oldSubject === "gd" &&
+      /^(?:gd\s*\(\s*ai\s*\)|gd\s+ai)(?:\s|\(|$)/iu.test(source)
+    ) {
+      x.monHoc = "GD (AI)";
+    }
+  }
+  return lessons || [];
+}
+
 function updateTeacherSelector(names = teacherCatalog) {
   const sel = $("teacherSelect");
   if (!sel) return;
@@ -2593,6 +2714,7 @@ function sortSchedule(a) {
   );
 }
 function filterSchedule() {
+  repairLegacyAISubjects(allLessons);
   return sortSchedule(
     allLessons
       .filter((x) => isValidOutputSubject(x?.monHoc))
@@ -2635,6 +2757,7 @@ function pointBadge(s, compact = false) {
   return `<span class="point-badge point-${kind}"><span class="point-dot"></span>${esc(label)}</span>`;
 }
 function renderStats() {
+  repairLegacyAISubjects(allLessons);
   // BƯỚC 5.6.2B.8A: giao diện chính dùng cùng bộ lọc môn hợp lệ
   // với Xem trước/Excel/PDF/In; không tính các ô rác của bảng Cộng.
   const dashboardLessons = allLessons.filter((x) =>
@@ -2690,7 +2813,7 @@ function renderTable(data) {
           rows += `<td class="day-cell" rowspan="${dayEnd - i}"><strong>THỨ ${esc(String(thu).toUpperCase())}</strong></td>`;
         if (k === j)
           rows += `<td class="session-cell" rowspan="${sessionEnd - j}"><strong>${esc(buoi.toUpperCase())}</strong></td>`;
-        rows += `<td class="tiet-cell">${esc(x.tiet)}</td><td>${esc(x.thoiGian)}</td><td class="class-cell"><b>${esc(x.lop)}</b></td><td>${esc(displayTeachingSubject(x))}</td><td class="homeroom-cell">${esc(x.gvcn || "")}</td><td class="point-cell">${pointBadge(x.diemTruong)}</td></tr>`;
+        rows += `<td class="tiet-cell">${esc(x.tiet)}</td><td>${esc(x.thoiGian)}</td><td class="class-cell"><b>${esc(x.lop)}</b></td><td class="${isAISubject(x.monHoc) ? "ai-subject" : ""}">${esc(displayScheduleSubject(x))}</td><td class="homeroom-cell">${esc(x.gvcn || "")}</td><td class="point-cell">${pointBadge(x.diemTruong)}</td></tr>`;
         firstDay = false;
       }
       j = sessionEnd;
@@ -2727,7 +2850,7 @@ function renderWeek(data) {
               const items = sd.filter(
                 (x) => x.thu === day && Number(x.tiet) === tiet,
               );
-              return `<td class="matrix-slot">${items.map((x) => `<div class="matrix-lesson clickable-lesson" data-lesson-index="${allLessons.indexOf(x)}" title="Bấm để xem thông tin tiết học và Phụ lục 2"><div class="matrix-class">${esc(x.lop)}</div><div class="matrix-subject">${esc(displayTeachingSubject(x))}</div><div class="matrix-point">${pointBadge(x.diemTruong, true)}</div><div class="matrix-time">${esc(x.thoiGian)}</div></div>`).join("")}</td>`;
+              return `<td class="matrix-slot">${items.map((x) => `<div class="matrix-lesson clickable-lesson" data-lesson-index="${allLessons.indexOf(x)}" title="Bấm để xem thông tin tiết học và Phụ lục 2"><div class="matrix-class">${esc(x.lop)}</div><div class="matrix-subject ${isAISubject(x.monHoc) ? "ai-subject" : ""}">${esc(displayScheduleSubject(x))}</div><div class="matrix-point">${pointBadge(x.diemTruong, true)}</div><div class="matrix-time">${esc(x.thoiGian)}</div></div>`).join("")}</td>`;
             })
             .join("");
           return `<tr><th class="matrix-period"><b>Tiết ${tiet}</b>${time ? `<small>${esc(time)}</small>` : ""}</th>${cells}</tr>`;
@@ -2911,6 +3034,13 @@ function displayTeachingSubject(x) {
     return x?.planSubject || appendixSubjectForTimetableLesson(x);
   return normalizeSubjectForPlan(x?.monHoc);
 }
+function displayScheduleSubject(x) {
+  if (isAISubject(x?.monHoc)) {
+    const teacher = clean(selectedTeacher || TEACHER || "Đậm");
+    return `GD (AI) (${teacher})`;
+  }
+  return displayTeachingSubject(x);
+}
 const planSubjectCatalog = new Map();
 function subjectAliasKeys(subject) {
   const raw = clean(subject),
@@ -2971,6 +3101,9 @@ function normalizeSubjectForPlan(s) {
   const builtins = {
     th: "Tin học",
     tinhoc: "Tin học",
+    gdai: "Giáo dục AI",
+    giaoducai: "Giáo dục AI",
+    ai: "Giáo dục AI",
     cn: "Công nghệ",
     cnghe: "Công nghệ",
     congnghe: "Công nghệ",
@@ -3650,6 +3783,7 @@ function activateSelectedWeek() {
   }
 }
 function finishLoad() {
+  repairLegacyAISubjects(allLessons);
   const dashboardLessons = allLessons.filter((x) =>
     isValidOutputSubject(x?.monHoc),
   );
@@ -4318,21 +4452,6 @@ function excelLessonCell(data, day, session, tiet) {
     )
     .join("\n────────\n");
 }
-function selectedWeekDates() {
-  const week = Number($("weekSelect")?.value || 1),
-    r =
-      schoolCalendar.weeks.find((x) => Number(x.week) === week) ||
-      generateSchoolWeeks("2026-09-07", [])[week - 1];
-  const start = parseLocalDate(r.start),
-    end = parseLocalDate(r.end),
-    days = [];
-  for (let i = 0; i < 5; i++) {
-    const d = new Date(start);
-    d.setDate(d.getDate() + i);
-    days.push(fmtDateVN(d));
-  }
-  return { week, start, end, days, fmt: (d) => fmtDateVN(d) };
-}
 function formalSignatureDate(wd) {
   const d = new Date(wd.start);
   d.setDate(d.getDate() - 1);
@@ -4372,10 +4491,14 @@ function outputTeacherFileKey() {
 }
 // HĐTN chung phải hiện trên TKB ngay cả khi Phụ lục 2 chưa ghép bài.
 // Phụ lục 2 được kiểm tra riêng và hiển thị cảnh báo nếu còn thiếu tên bài.
+function isAISubject(subject) {
+  return curriculumSubjectKey(normalizeSubjectForPlan(subject)) === "giaoducai";
+}
 function isValidOutputSubject(subject) {
   const key = curriculumSubjectKey(normalizeSubjectForPlan(subject));
   return new Set([
     "tinhoc",
+    "giaoducai",
     "congnghe",
     "daoduc",
     "tiengviet",
@@ -5173,15 +5296,16 @@ function gsWeek4Rows(data) {
       return "Công nghệ";
     if (k === "th" || k.includes("tinhoc")) return "Tin học";
     if (k === "dd" || k.includes("daoduc")) return "Đạo đức";
+    if (k === "gdai" || k === "giaoducai" || k === "ai") return "Giáo dục AI";
     return "";
   };
-  const counts = { "Công nghệ": 0, "Tin học": 0, "Đạo đức": 0 };
+  const counts = { "Công nghệ": 0, "Tin học": 0, "Đạo đức": 0, "Giáo dục AI": 0 };
   data.forEach((x) => {
     const k = classify(x);
     if (k) counts[k]++;
   });
   const teachingTotal =
-    counts["Công nghệ"] + counts["Tin học"] + counts["Đạo đức"];
+    counts["Công nghệ"] + counts["Tin học"] + counts["Đạo đức"] + counts["Giáo dục AI"];
   if (teachingTotal !== data.length) {
     const unknown = data
       .filter((x) => !classify(x))
@@ -5195,6 +5319,7 @@ function gsWeek4Rows(data) {
     ["Phòng máy", concurrent],
     ["Công nghệ", counts["Công nghệ"]],
     ["Tin học", counts["Tin học"]],
+    ["Giáo dục AI", counts["Giáo dục AI"]],
     ["Đạo đức", counts["Đạo đức"]],
   ];
   const values = [];
@@ -5206,7 +5331,7 @@ function gsWeek4Rows(data) {
     range: "B75",
     values: [
       [
-        `Năm học 2026 – 2027. Môn: Tin học, Công nghệ, Đạo đức – Khối: 3, 4, 5 – Trường TH – THCS & THPT Lại Sơn`,
+        `Năm học 2026 – 2027. Môn: Tin học, Công nghệ, Giáo dục AI, Đạo đức – Khối: 3, 4, 5 – Trường TH – THCS & THPT Lại Sơn`,
       ],
     ],
   });
@@ -5234,8 +5359,8 @@ function gsWeek4Rows(data) {
     values.push({ range: `C${row}`, values: [[x[0]]] });
     values.push({ range: `E${row}`, values: [[x[1]]] });
   });
-  values.push({ range: "C93", values: [["Tổng số"]] });
-  values.push({ range: "E93", values: [[data.length + concurrent]] });
+  values.push({ range: "C94", values: [["Tổng số"]] });
+  values.push({ range: "E94", values: [[data.length + concurrent]] });
   return values;
 }
 async function exportWeek4ToGoogleSheet() {
@@ -5277,10 +5402,7 @@ async function exportWeek4ToGoogleSheet() {
 
     if (!data.length)
       throw new Error("Tuần 4 hiện không có dữ liệu TKB nguồn để ghi.");
-    if (data.length !== 20)
-      throw new Error(
-        `DỪNG GHI: TKB nguồn Tuần 4 phải có đúng 20 tiết, hiện đọc được ${data.length} tiết.`,
-      );
+    // Không khóa tổng tiết ở 20: môn Giáo dục AI là tiết dạy độc lập và phải được tính cùng các môn khác.
 
     // Một giáo viên không thể có hai lớp ở cùng Thứ + Buổi + Tiết. Nếu parser/source tạo trùng,
     // dừng để không âm thầm ghi sai sang Google Sheet.
@@ -5296,28 +5418,14 @@ async function exportWeek4ToGoogleSheet() {
       slotMap.set(slot, x);
     }
 
-    // Chốt theo TKB thật đã đối chiếu của GV Đậm: 20 tiết = Tin học 7 + Công nghệ 12 + Đạo đức 1.
-    const subjectCount = { tin: 0, cn: 0, dd: 0 };
+    // Tổng hợp môn theo dữ liệu TKB thực tế; không khóa cơ cấu môn cũ 7/12/1.
+    const subjectCount = new Map();
     for (const x of data) {
-      const k = normKey(normalizeSubjectForPlan(x.monHoc)).replace(
-        /[^a-z0-9]+/g,
-        "",
-      );
-      if (k.includes("tinhoc") || k === "th") subjectCount.tin++;
-      else if (k.includes("congnghe") || k === "cn" || k === "cnghe")
-        subjectCount.cn++;
-      else if (k.includes("daoduc") || k === "dd") subjectCount.dd++;
+      const subject = normalizeSubjectForPlan(x.monHoc);
+      subjectCount.set(subject, (subjectCount.get(subject) || 0) + 1);
     }
-    if (
-      subjectCount.tin !== 7 ||
-      subjectCount.cn !== 12 ||
-      subjectCount.dd !== 1
-    )
-      throw new Error(
-        `DỪNG GHI: cơ cấu môn Tuần 4 chưa đúng TKB thật. Hiện có Tin học ${subjectCount.tin}, Công nghệ ${subjectCount.cn}, Đạo đức ${subjectCount.dd}; yêu cầu 7 / 12 / 1.`,
-      );
 
-    // 20/20 tiết phải ghép được tên bài trước khi cho phép ghi.
+    // Tất cả tiết đang xuất phải ghép được tên bài trước khi cho phép ghi.
     const noTitle = data.filter((x) => !clean(x.plan?.title));
     if (noTitle.length)
       throw new Error(
@@ -5590,7 +5698,7 @@ if (previewBtnWeek4Write) previewBtnWeek4Write.onclick = openOutputPreview;
 // BƯỚC 5.1.4 - Ghi Tuần 5 bằng cơ chế tổng quát theo tuần.
 // Từ đây không dựng riêng dữ liệu từng tuần: hàm dưới nhận week/startRow và dùng chính outputScheduleData() của Xem trước.
 function gsWeekRows(data, week, startRow) {
-  const wd = selectedWeekDates();
+  const wd = schoolWeekDates(week);
   const days = ["Hai", "Ba", "Tư", "Năm", "Sáu"],
     labels = ["Thứ hai", "Thứ ba", "Thứ tư", "Thứ năm", "Thứ sáu"];
   const concurrent = getConcurrentPeriods();
@@ -5647,6 +5755,7 @@ function gsWeekRows(data, week, startRow) {
       ["Phòng máy", concurrent],
       ["Công nghệ", countOf("Công nghệ")],
       ["Tin học", countOf("Tin học")],
+      ["Giáo dục AI", countOf("Giáo dục AI")],
       ["Đạo đức", countOf("Đạo đức")],
     ];
   } else {
@@ -5671,7 +5780,7 @@ function gsWeekRows(data, week, startRow) {
     range: `B${r(1)}`,
     values: [
       [
-        "Năm học 2026 – 2027. Môn: Tin học, Công nghệ, Đạo đức – Khối: 3, 4, 5 – Trường TH – THCS & THPT Lại Sơn",
+        "Năm học 2026 – 2027. Môn: Tin học, Công nghệ, Giáo dục AI, Đạo đức – Khối: 3, 4, 5 – Trường TH – THCS & THPT Lại Sơn",
       ],
     ],
   });
@@ -5707,9 +5816,9 @@ function gsWeekRows(data, week, startRow) {
     );
   });
   values.push(
-    { range: `C${r(multiTeacherSheet ? 20 : 19)}`, values: [["Tổng số"]] },
+    { range: `C${r(multiTeacherSheet ? 21 : 20)}`, values: [["Tổng số"]] },
     {
-      range: `E${r(multiTeacherSheet ? 20 : 19)}`,
+      range: `E${r(multiTeacherSheet ? 21 : 20)}`,
       values: [[data.length + concurrent]],
     },
   );
@@ -7023,11 +7132,11 @@ async function exportSelectedWeek1To35ToGoogleSheet(options = {}) {
         range: "B6",
         values: [
           [
-            "Năm học 2026 – 2027. Môn: Tin học, Công nghệ, Đạo đức – Khối: 3, 4, 5 – Trường TH – THCS & THPT Lại Sơn",
+            "Năm học 2026 – 2027. Môn: Tin học, Công nghệ, Giáo dục AI, Đạo đức – Khối: 3, 4, 5 – Trường TH – THCS & THPT Lại Sơn",
           ],
         ],
       });
-      const counts = { "Công nghệ": 0, "Tin học": 0, "Đạo đức": 0 };
+      const counts = { "Công nghệ": 0, "Tin học": 0, "Đạo đức": 0, "Giáo dục AI": 0 };
       data.forEach((x) => {
         const k = normKey(
           normalizeSubjectForPlan(x?.monHoc || x?.plan?.subject || ""),
@@ -7036,6 +7145,7 @@ async function exportSelectedWeek1To35ToGoogleSheet(options = {}) {
           counts["Công nghệ"]++;
         else if (k.includes("tinhoc") || k === "th") counts["Tin học"]++;
         else if (k.includes("daoduc") || k === "dd") counts["Đạo đức"]++;
+        else if (k === "gdai" || k === "giaoducai" || k === "ai") counts["Giáo dục AI"]++;
       });
       const concurrent = getConcurrentPeriods();
       weekRows.push(
@@ -7048,15 +7158,16 @@ async function exportSelectedWeek1To35ToGoogleSheet(options = {}) {
           ],
         },
         {
-          range: "B21:H24",
+          range: "B21:H25",
           values:
             normalizeTeacherName(clean(selectedTeacher || TEACHER)) ===
             normalizeTeacherName(TEACHER)
               ? [
                   [1, "Tin học", "", counts["Tin học"], "", "", ""],
                   [2, "Công nghệ", "", counts["Công nghệ"], "", "", ""],
-                  [3, "Kiêm nhiệm", "", concurrent, "", "", ""],
-                  [4, "Đạo đức", "", counts["Đạo đức"], "", "", ""],
+                  [3, "Giáo dục AI", "", counts["Giáo dục AI"], "", "", ""],
+                  [4, "Kiêm nhiệm", "", concurrent, "", "", ""],
+                  [5, "Đạo đức", "", counts["Đạo đức"], "", "", ""],
                 ]
               : (() => {
                   const m = new Map();
@@ -7089,13 +7200,13 @@ async function exportSelectedWeek1To35ToGoogleSheet(options = {}) {
                 })(),
         },
         {
-          range: "B25:H25",
+          range: "B26:H26",
           values: [["", "Tổng số", "", data.length + concurrent, "", "", ""]],
         },
       );
     }
     if (!specialWeek1) {
-      const counts = { "Công nghệ": 0, "Tin học": 0, "Đạo đức": 0 };
+      const counts = { "Công nghệ": 0, "Tin học": 0, "Đạo đức": 0, "Giáo dục AI": 0 };
       data.forEach((x) => {
         const k = normKey(
           normalizeSubjectForPlan(x?.monHoc || x?.plan?.subject || ""),
@@ -7104,6 +7215,7 @@ async function exportSelectedWeek1To35ToGoogleSheet(options = {}) {
           counts["Công nghệ"]++;
         else if (k.includes("tinhoc") || k === "th") counts["Tin học"]++;
         else if (k.includes("daoduc") || k === "dd") counts["Đạo đức"]++;
+        else if (k === "gdai" || k === "giaoducai" || k === "ai") counts["Giáo dục AI"]++;
       });
       const concurrent = getConcurrentPeriods(),
         r = (n) => startRow + n,
@@ -7126,15 +7238,16 @@ async function exportSelectedWeek1To35ToGoogleSheet(options = {}) {
           ],
         },
         {
-          range: `B${r(15 + summaryShift)}:H${r(18 + summaryShift)}`,
+          range: `B${r(15 + summaryShift)}:H${r(19 + summaryShift)}`,
           values:
             normalizeTeacherName(clean(selectedTeacher || TEACHER)) ===
             normalizeTeacherName(TEACHER)
               ? [
                   [1, "Tin học", "", counts["Tin học"], "", "", ""],
                   [2, "Công nghệ", "", counts["Công nghệ"], "", "", ""],
-                  [3, "Kiêm nhiệm", "", concurrent, "", "", ""],
-                  [4, "Đạo đức", "", counts["Đạo đức"], "", "", ""],
+                  [3, "Giáo dục AI", "", counts["Giáo dục AI"], "", "", ""],
+                  [4, "Kiêm nhiệm", "", concurrent, "", "", ""],
+                  [5, "Đạo đức", "", counts["Đạo đức"], "", "", ""],
                 ]
               : (() => {
                   const m = new Map();
@@ -7167,7 +7280,7 @@ async function exportSelectedWeek1To35ToGoogleSheet(options = {}) {
                 })(),
         },
         {
-          range: `B${r(19 + summaryShift)}:H${r(19 + summaryShift)}`,
+          range: `B${r(20 + summaryShift)}:H${r(20 + summaryShift)}`,
           values: [["", "Tổng số", "", data.length + concurrent, "", "", ""]],
         },
       );
@@ -8985,18 +9098,7 @@ function multiGsWeekRange569D4(week) {
   return { startRow, endRow: startRow + MULTI_GS_BLOCK_ROWS_569D4 - 1 };
 }
 function multiGsWeekDates569D4(week) {
-  const r =
-    schoolCalendar.weeks.find((x) => Number(x.week) === Number(week)) ||
-    generateSchoolWeeks("2026-09-07", [])[Number(week) - 1];
-  const start = parseLocalDate(r.start),
-    end = parseLocalDate(r.end),
-    days = [];
-  for (let i = 0; i < 5; i++) {
-    const d = new Date(start);
-    d.setDate(d.getDate() + i);
-    days.push(fmtDateVN(d));
-  }
-  return { week: Number(week), start, end, days, fmt: (d) => fmtDateVN(d) };
+  return schoolWeekDates(week);
 }
 function multiGsLessonText569D4(data, day, session, tiet) {
   return data
